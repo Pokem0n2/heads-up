@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标 = 游戏自身五区块布局的几何抽象: 左列 A/B 方块、右上 C 大格 + D 小格、底条 E(暖陶土填充)。
+     坐标按 108dp 视口,内容收在自适应图标安全圆(直径 66dp)内。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#4A3F2E"
+        android:strokeWidth="2.5"
+        android:strokeLineJoin="round"
+        android:pathData="M28,38 h16 v16 h-16 z M28,54 h16 v16 h-16 z M44,38 h27 v24 h-27 z M71,38 h9 v24 h-9 z"/>
+    <path
+        android:fillColor="#B4652A"
+        android:pathData="M44,62 h36 v8 h-36 z"/>
+</vector>

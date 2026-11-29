@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Heads Up</title>
+<!--
+  heads-up v0.1.0 (2026-11-29)
+  横屏五区块抢答猜词游戏:
+    A 跳过(左上 h/2 方块) / B 答对计分(左下 h/2 方块) / C 倒计时 MM:SS(中上 3/4)
+    D 设置齿轮(右上 1/4) / E 当前词(底部整条 1/4)
+  组制比赛: 牌堆 = 选中词库并集洗一次牌, 跨组持久不重洗, 本轮遍历内不重复词,
+  抽尽自动无缝重洗; 00:00 弹得分榜浮窗(继续 / 新比赛)。
+  词库: JSON 导入导出编辑、多选、localStorage 持久化; APK 内导出走原生桥存 Download/HeadsUp。
+  版本记录:
+    v0.1.0  首版。
+-->
+<style>
+:root {
+  --paper:   #FBF7EF;   /* E 词区 */
+  --paper-2: #F6F0E3;   /* C/D 区 */
+  --paper-3: #EFE7D6;   /* A 跳过 */
+  --paper-4: #F3E3C8;   /* B 答对 */
+  --ink:     #2B2620;
+  --ink-soft:#6B6152;
+  --line:    #D9CDB8;
+  --accent:  #B4652A;   /* 暖陶土色 */
+  --warn:    #C0392B;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  font-family: -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  background: var(--paper-2);
+  color: var(--ink);
+  user-select: none;
+  -webkit-user-select: none;
+}
+button {
+  font: inherit; background: none; border: none; padding: 0; color: inherit;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+
+/* ── 五区块几何(横屏 w×h): A/B 左列各 h/2 正方形; C+D 占右侧宽 3/4+1/4、高 3/4; E 底条 ── */
+#block-a, #block-b, #block-c, #block-d, #block-e {
+  position: absolute; display: flex; align-items: center; justify-content: center;
+}
+#block-a {
+  left: 0; top: 0; width: 50vh; height: 50vh;
+  background: var(--paper-3); color: var(--ink-soft);
+  border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  font-size: 13vh;
+}
+#block-b {
+  left: 0; top: 50vh; width: 50vh; height: 50vh;
+  background: var(--paper-4); color: var(--accent);
+  border-right: 1px solid var(--line);
+  font-size: 20vh; font-variant-numeric: tabular-nums;
+}
+#block-c {
+  left: 50vh; top: 0;
+  width: calc((100vw - 50vh) * 0.75); height: 75vh;
+  background: var(--paper-2);
+  font-size: min(20vh, calc((100vw - 50vh) * 0.75 / 2.8));
+  font-variant-numeric: tabular-nums;
+  border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+#block-c.warn { color: var(--warn); }
+#block-d {
+  left: calc(50vh + (100vw - 50vh) * 0.75); top: 0;
+  width: calc((100vw - 50vh) * 0.25); height: 75vh;
+  background: var(--paper-2);
+  border-bottom: 1px solid var(--line);
+}
+#block-d svg { width: min(12vh, 55%); height: min(12vh, 55%); color: var(--ink-soft); }
+#block-e {
+  left: 50vh; top: 75vh;
+  width: calc(100vw - 50vh); height: 25vh;
+  background: var(--paper);
+  font-size: 14vh; font-weight: 600; word-break: break-all; line-height: 1.12;
+}
+#block-e.empty { color: var(--ink-soft); font-weight: 400; font-size: 5vh; }
+#block-a.press, #block-b.press { filter: brightness(0.94); }
+
+/* ── 弹层通用 ── */
+.overlay {
+  position: fixed; inset: 0;
+  background: rgba(64, 54, 38, 0.38);
+  display: none; align-items: center; justify-content: center;
+  z-index: 50;
+}
+.overlay.show { display: flex; }
+#confirm-overlay { z-index: 60; }
+.panel {
+  background: #FDFAF3; border: 1px solid var(--line); border-radius: 10px;
+  width: min(60vh, 92vw); max-height: 90vh;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.round-panel { width: min(56vh, 86vw); }
+.confirm-panel { width: min(44vh, 86vw); }
+.settings-panel { width: min(64vh, 92vw); }
+
+/* ── 结算浮窗 ── */
+#scoreboard { padding: 2.6vh 3.2vh 1vh; max-height: 52vh; overflow-y: auto; }
+.sb-row {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 1.2vh 0; font-size: 3.4vh; color: var(--ink-soft);
+}
+.sb-row .sb-score { font-variant-numeric: tabular-nums; color: var(--ink); }
+.sb-row.cur, .sb-row.cur .sb-score { color: var(--accent); font-weight: 700; }
+
+/* ── 按钮 ── */
+.btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1.8vh; padding: 2.4vh; }
+.btn-row.single { grid-template-columns: 1fr; }
+.btn-primary { background: var(--accent); color: #FDFAF3; border-radius: 8px; padding: 2.2vh 0; font-size: 3.4vh; }
+.btn-ghost { background: none; color: var(--ink); border: 1.5px solid var(--line); border-radius: 8px; padding: 2.2vh 0; font-size: 3.4vh; }
+.btn-danger { background: var(--warn); color: #FDFAF3; border-radius: 8px; padding: 2.2vh 0; font-size: 3.4vh; }
+.btn-primary:active, .btn-ghost:active, .btn-danger:active { filter: brightness(0.93); }
+
+/* ── 设置面板(三个内部视图: 设置 / 词库管理 / 词库编辑) ── */
+.view { display: none; flex-direction: column; flex: 1; min-height: 0; }
+.view.on { display: flex; }
+.panel-hd {
+  display: flex; align-items: center; gap: 1.6vh;
+  padding: 1.8vh 2.4vh; border-bottom: 1px solid var(--line); flex: none;
+}
+.hd-title { font-size: 3.6vh; font-weight: 700; flex: 1; }
+.hd-btn {
+  width: 4.8vh; height: 4.8vh; display: flex; align-items: center; justify-content: center;
+  color: var(--ink-soft); border-radius: 6px; flex: none;
+}
+.hd-btn:active { background: var(--paper-3); }
+.hd-btn svg { width: 3.2vh; height: 3.2vh; }
+.panel-bd { padding: 2.4vh; overflow-y: auto; }
+.panel-ft {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 1.8vh;
+  padding: 2.4vh; border-top: 1px solid var(--line); flex: none;
+}
+.panel-ft.single { grid-template-columns: 1fr; }
+
+.field-label { display: block; font-size: 2.8vh; color: var(--ink-soft); margin: 0 0 1.2vh; }
+.field-input {
+  width: 100%; font: inherit; font-size: 3.4vh; color: var(--ink);
+  background: #FDFAF3; border: 1.5px solid var(--line); border-radius: 8px;
+  padding: 1.6vh 2vh; font-variant-numeric: tabular-nums;
+}
+.field-input:focus { outline: none; border-color: var(--accent); }
+.field-sep { height: 1px; background: var(--line); margin: 2.8vh 0; }
+.row-btn {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; font-size: 3.4vh; color: var(--ink); padding: 1.8vh 0;
+}
+.row-btn svg { width: 3.2vh; height: 3.2vh; color: var(--ink-soft); }
+textarea.field-input { font-size: 2.8vh; line-height: 1.55; height: 34vh; resize: none; font-variant-numeric: normal; }
+
+/* ── 词库列表 ── */
+#lib-list { flex: 1; min-height: 0; overflow-y: auto; padding: 1.2vh 2.4vh; }
+.lib-row {
+  display: flex; align-items: center; gap: 1.6vh;
+  padding: 1.8vh 0; border-bottom: 1px solid var(--paper-3);
+}
+.lib-row:last-child { border-bottom: none; }
+.lib-cb {
+  width: 4.2vh; height: 4.2vh; border: 2px solid var(--ink-soft); border-radius: 5px;
+  display: flex; align-items: center; justify-content: center; flex: none;
+}
+.lib-cb svg { width: 2.8vh; height: 2.8vh; color: #FDFAF3; display: none; }
+.lib-row.on .lib-cb { background: var(--accent); border-color: var(--accent); }
+.lib-row.on .lib-cb svg { display: block; }
+.lib-name { flex: 1; min-width: 0; font-size: 3.2vh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-count { font-size: 2.6vh; color: var(--ink-soft); font-variant-numeric: tabular-nums; flex: none; }
+.lib-ops { display: flex; gap: 1.2vh; flex: none; }
+.lib-op { font-size: 2.8vh; color: var(--ink-soft); padding: 0.8vh 1.4vh; border-radius: 6px; }
+.lib-op:active { background: var(--paper-3); }
+.lib-op.del { color: var(--warn); }
+.lib-empty { padding: 4vh 0; text-align: center; color: var(--ink-soft); font-size: 2.8vh; }
+
+/* ── 确认框 ── */
+.confirm-text { padding: 3.2vh 2.8vh; font-size: 3.2vh; text-align: center; }
+
+/* ── Toast ── */
+#toast {
+  position: fixed; top: 3vh; left: 50%; transform: translateX(-50%);
+  background: #3A342B; color: #FBF7EF; font-size: 2.7vh;
+  padding: 1.3vh 2.6vh; border-radius: 7px; z-index: 100;
+  opacity: 0; transition: opacity 0.25s; pointer-events: none; max-width: 86vw;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<!-- 五区块: A 跳过 / B 答对计分 / C 倒计时 / D 设置 / E 当前词 -->
+<button id="block-a">跳过</button>
+<button id="block-b">0</button>
+<div id="block-c">01:00</div>
+<button id="block-d" aria-label="设置">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/>
+    <circle cx="12" cy="12" r="3"/>
+  </svg>
+</button>
+<div id="block-e">词语</div>
+
+<!-- 结算浮窗: 得分榜 + 继续 / 新比赛 -->
+<div id="round-overlay" class="overlay">
+  <div class="panel round-panel">
+    <div id="scoreboard"></div>
+    <div class="btn-row">
+      <button id="btn-continue" class="btn-primary">继续</button>
+      <button id="btn-newmatch" class="btn-ghost">新比赛</button>
+    </div>
+  </div>
+</div>
+
+<!-- 设置浮窗: 倒计时时长 + 词库管理 -->
+<div id="settings-overlay" class="overlay">
+  <div class="panel settings-panel">
+    <div id="view-settings" class="view on">
+      <div class="panel-hd">
+        <span class="hd-title">设置</span>
+        <button id="btn-close-settings" class="hd-btn" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="panel-bd">
+        <label class="field-label" for="dur-input">倒计时时长（秒）</label>
+        <input id="dur-input" class="field-input" type="number" inputmode="numeric" min="5" max="5999" step="1">
+        <div class="field-sep"></div>
+        <button id="btn-open-manage" class="row-btn">
+          <span>词库管理</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="view-manage" class="view">
+      <div class="panel-hd">
+        <button id="btn-manage-back" class="hd-btn" aria-label="返回">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <span class="hd-title">词库管理</span>
+        <button id="btn-manage-close" class="hd-btn" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div id="lib-list" class="panel-bd"></div>
+      <div class="panel-ft">
+        <button id="btn-import" class="btn-primary">导入</button>
+        <button id="btn-newlib" class="btn-ghost">新建</button>
+      </div>
+      <input type="file" id="import-file" accept="application/json,.json" hidden>
+    </div>
+    <div id="view-editor" class="view">
+      <div class="panel-hd">
+        <button id="btn-editor-back" class="hd-btn" aria-label="返回">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <span class="hd-title" id="editor-title">编辑词库</span>
+        <button id="btn-editor-close" class="hd-btn" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="panel-bd">
+        <label class="field-label" for="lib-name">名称</label>
+        <input id="lib-name" class="field-input" type="text" maxlength="30">
+        <div style="height:2.4vh"></div>
+        <label class="field-label" for="lib-words">词语（一行一词）</label>
+        <textarea id="lib-words" class="field-input" spellcheck="false"></textarea>
+      </div>
+      <div class="panel-ft single">
+        <button id="btn-save-lib" class="btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 删除确认 -->
+<div id="confirm-overlay" class="overlay">
+  <div class="panel confirm-panel">
+    <div id="confirm-text" class="confirm-text"></div>
+    <div class="btn-row">
+      <button id="btn-confirm-cancel" class="btn-ghost">取消</button>
+      <button id="btn-confirm-ok" class="btn-danger">删除</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+'use strict';
+
+/* ═══════════ 常量与内置词库 ═══════════ */
+var LS_KEY = 'headsup.v1';
+var DURATION_MIN = 5;
+var DURATION_MAX = 5999;
+
+var BUILTIN_LIBS = {
+  '动物': ['猫','狗','大熊猫','老虎','狮子','大象','长颈鹿','猴子','兔子','老鼠','松鼠','刺猬','蝙蝠','狼','狐狸','黑熊','北极熊','袋鼠','考拉','树懒','河马','犀牛','斑马','骆驼','梅花鹿','山羊','绵羊','马','驴','猪','牛','鸡','鸭','鹅','企鹅','海豚','鲸鱼','鲨鱼','金鱼','章鱼','水母','海马','螃蟹','龙虾','乌龟','鳄鱼','青蛙','蛇','蜥蜴','壁虎','蜜蜂','蝴蝶','蜻蜓','蚂蚁','瓢虫','蟋蟀','蜗牛','蚯蚓','蚊子','苍蝇','蜘蛛','蝎子','啄木鸟','猫头鹰','鹦鹉','孔雀','天鹅','鸽子','燕子','麻雀','海鸥','丹顶鹤'],
+  '植物': ['松树','柳树','白杨','梧桐','银杏','竹子','仙人掌','向日葵','玫瑰','牡丹','菊花','兰花','梅花','荷花','樱花','郁金香','薰衣草','蒲公英','含羞草','捕蝇草','猪笼草','蕨类','苔藓','水仙','茉莉','栀子花','桂花','杜鹃','山茶','康乃馨','百合','月季','牵牛花','葫芦','芦苇','芭蕉','椰子树','榕树','槐树','枣树','苹果树','橘子树','葡萄','草莓','蓝莓','西瓜','南瓜','冬瓜','黄瓜','丝瓜','辣椒','番茄','土豆','红薯','花生','水稻','小麦','玉米'],
+  '职业': ['教师','医生','护士','警察','消防员','法官','律师','建筑师','工程师','程序员','会计师','银行家','售货员','厨师','服务员','快递员','司机','飞行员','空姐','船长','渔夫','农民','园丁','木匠','电工','水管工','焊工','裁缝','理发师','化妆师','摄影师','记者','编辑','作家','画家','歌手','舞蹈演员','音乐家','魔术师','杂技演员','运动员','教练','裁判','宇航员','科学家','考古学家','翻译','导游','兽医','牙医','药剂师','图书管理员','侦探','保安','清洁工','军人','主持人','演员','导演','编剧','模特'],
+  '成语': ['画蛇添足','守株待兔','掩耳盗铃','亡羊补牢','拔苗助长','刻舟求剑','自相矛盾','滥竽充数','井底之蛙','狐假虎威','画龙点睛','叶公好龙','南辕北辙','买椟还珠','东施效颦','邯郸学步','对牛弹琴','塞翁失马','愚公移山','精卫填海','夸父逐日','嫦娥奔月','八仙过海','调虎离山','打草惊蛇','顺手牵羊','鸡飞狗跳','呆若木鸡','虎头蛇尾','马到成功','一箭双雕','惊弓之鸟','漏网之鱼','如鱼得水','浑水摸鱼','班门弄斧','负荆请罪','完璧归赵','毛遂自荐','指鹿为马','望梅止渴','卧薪尝胆','破釜沉舟','四面楚歌','草木皆兵','纸上谈兵','闻鸡起舞','悬梁刺股','凿壁偷光','雪中送炭','锦上添花','画饼充饥','望洋兴叹','盲人摸象','缘木求鱼','螳臂当车','鹬蚌相争','黔驴技穷','杞人忧天','杯弓蛇影','朝三暮四','唇亡齿寒','口蜜腹剑','笑里藏刀','水落石出','瓜熟蒂落']
+};
+var DEFAULT_SELECTED = ['动物', '植物'];
+var CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+
+/* ═══════════ DOM ═══════════ */
+function $(id) { return document.getElementById(id); }
+var elA = $('block-a'), elB = $('block-b'), elC = $('block-c'), elD = $('block-d'), elE = $('block-e');
+var roundOv = $('round-overlay'), sbEl = $('scoreboard');
+var settingsOv = $('settings-overlay');
+var viewSettings = $('view-settings'), viewManage = $('view-manage'), viewEditor = $('view-editor');
+var durInput = $('dur-input');
+var libList = $('lib-list');
+var nameInput = $('lib-name'), wordsInput = $('lib-words');
+var importFile = $('import-file');
+var confirmOv = $('confirm-overlay'), confirmText = $('confirm-text');
+var toastEl = $('toast');
+
+/* ═══════════ 状态 ═══════════ */
+/* st 为持久层(localStorage): duration / libraries / selected / deck / pos / scores。
+   本组进行中的内存态不持久化(重启后本组重新计时、计分归零,牌堆位置保留)。 */
+var st = loadState() || freshState();
+var score = 0;            // 本组答对数(B 显示)
+var settingsOpen = false; // 设置弹层打开(计时暂停)
+var roundEnded = false;   // 本组倒计时已归零
+var durAtOpen = 0;        // 打开设置时的时长(关闭时比对,变了则本组以新时长重开计时)
+var editorOrig = null;    // 编辑中的词库名(null = 新建)
+var confirmOk = null;     // 确认框回调
+/* 计时(时间戳制,不受 setInterval 漂移影响) */
+var remainMs = 0, endAt = 0, ticking = false;
+
+function freshState() {
+  var s = { duration: 60, libraries: {}, selected: DEFAULT_SELECTED.slice(), deck: [], pos: 0, scores: [] };
+  for (var k in BUILTIN_LIBS) s.libraries[k] = BUILTIN_LIBS[k].slice();
+  s.deck = shuffledUnion(s.selected, s.libraries);
+  return s;
+}
+
+function loadState() {
+  try {
+    var raw = localStorage.getItem(LS_KEY);
+    if (!raw) return null;
+    var s = JSON.parse(raw);
+    if (!s || typeof s !== 'object') return null;
+    return normalize(s);
+  } catch (e) { return null; }
+}
+
+/* 逐字段防御式校验,坏数据回落默认,不崩 */
+function normalize(s) {
+  var libs = {};
+  if (s.libraries && typeof s.libraries === 'object') {
+    for (var k in s.libraries) {
+      if (!k || typeof k !== 'string') continue;
+      var arr = s.libraries[k];
+      if (!Array.isArray(arr)) continue;
+      var words = [];
+      for (var i = 0; i < arr.length; i++) {
+        if (typeof arr[i] === 'string' && arr[i].trim()) words.push(arr[i].trim());
+      }
+      if (words.length) libs[k] = words;
+    }
+  }
+  var selected = [];
+  if (Array.isArray(s.selected)) {
+    for (var j = 0; j < s.selected.length; j++) {
+      if (typeof s.selected[j] === 'string' && libs[s.selected[j]] && selected.indexOf(s.selected[j]) < 0) {
+        selected.push(s.selected[j]);
+      }
+    }
+  }
+  var duration = parseInt(s.duration, 10);
+  if (!(duration >= DURATION_MIN && duration <= DURATION_MAX)) duration = 60;
+  var scores = [];
+  if (Array.isArray(s.scores)) {
+    for (var m = 0; m < s.scores.length; m++) {
+      var v = parseInt(s.scores[m], 10);
+      if (v >= 0) scores.push(v);
+    }
+  }
+  var deck = Array.isArray(s.deck)
+    ? s.deck.filter(function (w) { return typeof w === 'string' && w; }) : [];
+  var pos = parseInt(s.pos, 10);
+  if (!(pos >= 0)) pos = 0;
+  if (deck.length && pos > deck.length - 1) pos = deck.length - 1;
+  if (!deck.length) pos = 0;
+  return { duration: duration, libraries: libs, selected: selected, deck: deck, pos: pos, scores: scores };
+}
+
+function persist() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(st)); } catch (e) { /* 存储满等异常不崩游戏 */ }
+}
+
+/* ═══════════ 牌堆 ═══════════ */
+/* 选中词库的并集(跨库去重)洗一次牌;组间不重洗,遍历抽尽才重洗 */
+function shuffledUnion(selected, libraries) {
+  var seen = {}, deck = [];
+  for (var i = 0; i < selected.length; i++) {
+    var words = libraries[selected[i]] || [];
+    for (var j = 0; j < words.length; j++) {
+      if (!seen[words[j]]) { seen[words[j]] = 1; deck.push(words[j]); }
+    }
+  }
+  return shuffle(deck);
+}
+
+function countUnion(selected, libraries) {
+  var seen = {}, n = 0;
+  for (var i = 0; i < selected.length; i++) {
+    var words = libraries[selected[i]] || [];
+    for (var j = 0; j < words.length; j++) {
+      if (!seen[words[j]]) { seen[words[j]] = 1; n++; }
+    }
+  }
+  return n;
+}
+
+function shuffle(arr) {
+  var a = arr.slice();
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+
+/* 牌堆重建: 改选词库 / 编辑词库 / 导入删除 / 新比赛后调用 */
+function rebuildDeck() {
+  st.deck = shuffledUnion(st.selected, st.libraries);
+  st.pos = 0;
+}
+
+function deckReady() { return st.deck.length > 0; }
+
+/* 消耗当前词翻下一张;本轮遍历抽尽时无缝重洗开启新一轮遍历 */
+function advance() {
+  st.pos++;
+  if (st.pos >= st.deck.length) { st.deck = shuffle(st.deck); st.pos = 0; }
+  persist();
+  renderWord();
+}
+
+/* ═══════════ 计时 ═══════════ */
+function startTimer() {
+  roundEnded = false;
+  remainMs = st.duration * 1000;
+  endAt = performance.now() + remainMs;
+  ticking = true;
+  renderTimer();
+}
+function pauseTick() {
+  if (ticking) { remainMs = Math.max(0, endAt - performance.now()); ticking = false; }
+}
+function resumeTick() {
+  if (!ticking && !roundEnded && !settingsOpen) { endAt = performance.now() + remainMs; ticking = true; }
+}
+function currentRemainMs() {
+  return ticking ? Math.max(0, endAt - performance.now()) : remainMs;
+}
+
+setInterval(function () {
+  if (!ticking) return;
+  if (endAt - performance.now() <= 0) {
+    remainMs = 0; ticking = false; roundEnded = true;
+    onRoundEnd();
+  }
+  renderTimer();
+}, 100);
+
+function renderTimer() {
+  var sec = Math.ceil(currentRemainMs() / 1000);
+  var mm = Math.floor(sec / 60), ss = sec % 60;
+  elC.textContent = (mm < 10 ? '0' + mm : '' + mm) + ':' + (ss < 10 ? '0' + ss : '' + ss);
+  elC.classList.toggle('warn', sec <= 10);
+}
+
+function onRoundEnd() {
+  st.scores.push(score);
+  persist();
+  renderScoreboard();
+  roundOv.classList.add('show');
+  renderTimer();
+}
+
+function renderScoreboard() {
+  sbEl.innerHTML = '';
+  for (var i = 0; i < st.scores.length; i++) {
+    var row = document.createElement('div');
+    row.className = 'sb-row' + (i === st.scores.length - 1 ? ' cur' : '');
+    var nm = document.createElement('span');
+    nm.textContent = '第' + (i + 1) + '组';
+    var sc = document.createElement('span');
+    sc.className = 'sb-score';
+    sc.textContent = st.scores[i];
+    row.appendChild(nm); row.appendChild(sc);
+    sbEl.appendChild(row);
+  }
+}
+
+/* ═══════════ 渲染 ═══════════ */
+function renderScore() { elB.textContent = String(score); }
+
+function renderWord() {
+  if (!deckReady()) {
+    elE.textContent = '未选择词库';
+    elE.classList.add('empty');
+    return;
+  }
+  elE.classList.remove('empty');
+  elE.textContent = st.deck[st.pos];
+  fitWord();
+}
+
+/* 长词自适应: 溢出时逐级减字号直到放得下 */
+function fitWord() {
+  if (elE.classList.contains('empty')) return;
+  elE.style.fontSize = '';
+  var guard = 60;
+  while (guard-- > 0 &&
+         (elE.scrollWidth > elE.clientWidth + 1 || elE.scrollHeight > elE.clientHeight + 1)) {
+    var cur = parseFloat(getComputedStyle(elE).fontSize);
+    if (cur <= 6) break;
+    elE.style.fontSize = (cur - 1) + 'px';
+  }
+}
+
+/* ═══════════ A/B 按钮 ═══════════ */
+elA.addEventListener('click', function () {
+  if (roundEnded || !deckReady()) return;
+  advance();
+});
+elB.addEventListener('click', function () {
+  if (roundEnded || !deckReady()) return;
+  score++;
+  renderScore();
+  advance();
+});
+function bindPress(el) {
+  el.addEventListener('pointerdown', function () { el.classList.add('press'); });
+  el.addEventListener('pointerup', function () { el.classList.remove('press'); });
+  el.addEventListener('pointercancel', function () { el.classList.remove('press'); });
+  el.addEventListener('pointerleave', function () { el.classList.remove('press'); });
+}
+bindPress(elA); bindPress(elB);
+
+/* ═══════════ 结算浮窗 ═══════════ */
+$('btn-continue').addEventListener('click', function () {
+  roundOv.classList.remove('show');
+  score = 0;
+  renderScore();
+  startTimer();   // 牌堆位置不动,下一组从当前词继续
+});
+$('btn-newmatch').addEventListener('click', function () {
+  roundOv.classList.remove('show');
+  st.scores = [];
+  score = 0;
+  renderScore();
+  rebuildDeck();  // 重洗牌堆
+  persist();
+  renderWord();
+  startTimer();
+});
+
+/* ═══════════ 设置面板 ═══════════ */
+elD.addEventListener('click', openSettings);
+
+function openSettings() {
+  pauseTick();
+  settingsOpen = true;
+  durAtOpen = st.duration;
+  durInput.value = String(st.duration);
+  showView('settings');
+  settingsOv.classList.add('show');
+}
+
+function closeSettings() {
+  if (!settingsOpen) return;
+  settingsOpen = false;
+  settingsOv.classList.remove('show');
+  /* 时长变了 → 本组以新时长重开计时(分数保留);没变 → 从暂停处继续 */
+  var v = parseInt(durInput.value, 10);
+  if (v >= DURATION_MIN && v <= DURATION_MAX && v !== st.duration) {
+    st.duration = v;
+    persist();
+    startTimer();
+  } else {
+    resumeTick();
+  }
+}
+
+function showView(name) {
+  viewSettings.classList.toggle('on', name === 'settings');
+  viewManage.classList.toggle('on', name === 'manage');
+  viewEditor.classList.toggle('on', name === 'editor');
+}
+
+$('btn-close-settings').addEventListener('click', closeSettings);
+$('btn-open-manage').addEventListener('click', function () { renderManage(); showView('manage'); });
+$('btn-manage-back').addEventListener('click', function () { showView('settings'); });
+$('btn-manage-close').addEventListener('click', closeSettings);
+$('btn-editor-back').addEventListener('click', function () { renderManage(); showView('manage'); });
+$('btn-editor-close').addEventListener('click', closeSettings);
+
+/* ═══════════ 词库管理 ═══════════ */
+function renderManage() {
+  libList.innerHTML = '';
+  var names = Object.keys(st.libraries);
+  if (!names.length) {
+    var empty = document.createElement('div');
+    empty.className = 'lib-empty';
+    empty.textContent = '还没有词库，点下方「导入」或「新建」';
+    libList.appendChild(empty);
+    return;
+  }
+  for (var i = 0; i < names.length; i++) {
+    (function (name) {
+      var on = st.selected.indexOf(name) >= 0;
+      var row = document.createElement('div');
+      row.className = 'lib-row' + (on ? ' on' : '');
+      var cb = document.createElement('span');
+      cb.className = 'lib-cb';
+      cb.innerHTML = CHECK_SVG;
+      var nm = document.createElement('span');
+      nm.className = 'lib-name';
+      nm.textContent = name;
+      var ct = document.createElement('span');
+      ct.className = 'lib-count';
+      ct.textContent = st.libraries[name].length + ' 词';
+      var ops = document.createElement('span');
+      ops.className = 'lib-ops';
+      mkOp(ops, '编辑', '', function () { openEditor(name); });
+      mkOp(ops, '导出', '', function () { exportLib(name); });
+      mkOp(ops, '删除', 'del', function () { askDelete(name); });
+      row.appendChild(cb); row.appendChild(nm); row.appendChild(ct); row.appendChild(ops);
+      /* 点行或勾选框 = 切换选用;操作按钮各自处理 */
+      row.addEventListener('click', function (ev) {
+        if (ev.target.closest && ev.target.closest('.lib-op')) return;
+        toggleSelected(name);
+      });
+      libList.appendChild(row);
+    })(names[i]);
+  }
+}
+
+function mkOp(parent, label, cls, fn) {
+  var b = document.createElement('button');
+  b.className = 'lib-op' + (cls ? ' ' + cls : '');
+  b.textContent = label;
+  b.addEventListener('click', function (ev) { ev.stopPropagation(); fn(); });
+  parent.appendChild(b);
+}
+
+function toggleSelected(name) {
+  var i = st.selected.indexOf(name);
+  if (i >= 0) st.selected.splice(i, 1);
+  else st.selected.push(name);
+  rebuildDeck();
+  persist();
+  renderManage();
+  renderWord();
+}
+
+/* ═══════════ 词库编辑/新建 ═══════════ */
+function openEditor(name) {
+  editorOrig = name || null;
+  $('editor-title').textContent = name ? '编辑词库' : '新建词库';
+  nameInput.value = name || '';
+  wordsInput.value = name ? st.libraries[name].join('\n') : '';
+  showView('editor');
+}
+$('btn-newlib').addEventListener('click', function () { openEditor(null); });
+
+$('btn-save-lib').addEventListener('click', function () {
+  var name = nameInput.value.trim();
+  var raw = wordsInput.value.split('\n');
+  var seen = {}, words = [];
+  for (var i = 0; i < raw.length; i++) {
+    var w = raw[i].trim();
+    if (w && !seen[w]) { seen[w] = 1; words.push(w); }
+  }
+  if (!name) { showToast('请填写词库名称'); return; }
+  if (name !== editorOrig && st.libraries[name]) { showToast('已有同名词库「' + name + '」'); return; }
+  if (!words.length) { showToast('没有有效词语（一行一词）'); return; }
+  if (editorOrig) {
+    /* 重命名: 按原顺序重建,旧名在选用列表里同步替换 */
+    var libs = {};
+    for (var k in st.libraries) {
+      if (k === editorOrig) libs[name] = words;
+      else libs[k] = st.libraries[k];
+    }
+    st.libraries = libs;
+    var si = st.selected.indexOf(editorOrig);
+    if (si >= 0) st.selected[si] = name;
+  } else {
+    st.libraries[name] = words;
+  }
+  rebuildDeck();
+  persist();
+  renderManage();
+  renderWord();
+  showToast('已保存「' + name + '」（' + words.length + ' 词）');
+  showView('manage');
+});
+
+/* ═══════════ 词库导入(校验+去重) ═══════════ */
+$('btn-import').addEventListener('click', function () { importFile.click(); });
+importFile.addEventListener('change', function () {
+  var files = importFile.files;
+  if (!files || !files.length) return;
+  var file = files[0];
+  file.text().then(function (txt) {
+    applyImport(file.name, txt);
+  }).catch(function () {
+    showToast('文件读取失败');
+  });
+  importFile.value = '';
+});
+
+function applyImport(fileName, txt) {
+  var data;
+  try { data = JSON.parse(txt); }
+  catch (e) { showToast('JSON 解析失败：' + String(e && e.message || e).slice(0, 80)); return; }
+  var name = null, words = null;
+  if (Array.isArray(data)) {
+    words = data;
+    name = fileName.replace(/\.json$/i, '');
+  } else if (data && typeof data === 'object' && Array.isArray(data.words)) {
+    words = data.words;
+    if (typeof data.name === 'string' && data.name.trim()) name = data.name.trim();
+    else name = fileName.replace(/\.json$/i, '');
+  } else {
+    showToast('格式不正确：需要 {"name":"…","words":[…]} 或词语数组');
+    return;
+  }
+  var seen = {}, list = [];
+  for (var i = 0; i < words.length; i++) {
+    if (typeof words[i] !== 'string') continue;
+    var w = words[i].trim();
+    if (w && !seen[w]) { seen[w] = 1; list.push(w); }
+  }
+  if (!list.length) { showToast('词库为空，未导入'); return; }
+  if (!name) name = '导入词库';
+  /* 同名 = 覆盖更新（导出→外部修改→再导入的常规回路） */
+  st.libraries[name] = list;
+  rebuildDeck();
+  persist();
+  renderManage();
+  renderWord();
+  var dup = words.length - list.length;
+  showToast('已导入「' + name + '」（' + list.length + ' 词' + (dup > 0 ? '，去重 ' + dup : '') + '）');
+}
+
+/* ═══════════ 词库导出(原生桥 / 浏览器兜底) ═══════════ */
+function exportLib(name) {
+  var payload = JSON.stringify({ name: name, words: st.libraries[name] }, null, 2);
+  var fname = name.replace(/[\\/:*?"<>|]/g, '_') + '.json';
+  if (typeof Android !== 'undefined' && Android && typeof Android.saveTextFile === 'function') {
+    Android.saveTextFile(fname, payload);   /* 原生侧存 Download/HeadsUp 并 toast */
+  } else {
+    /* WebView 外(浏览器)兜底: Blob 下载 */
+    var blob = new Blob([payload], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    showToast('已导出 ' + fname);
+  }
+}
+
+/* ═══════════ 删除确认 ═══════════ */
+function askDelete(name) {
+  confirmText.textContent = '删除「' + name + '」？';
+  confirmOk = function () {
+    delete st.libraries[name];
+    var si = st.selected.indexOf(name);
+    if (si >= 0) st.selected.splice(si, 1);
+    rebuildDeck();
+    persist();
+    renderManage();
+    renderWord();
+  };
+  confirmOv.classList.add('show');
+}
+$('btn-confirm-cancel').addEventListener('click', function () {
+  confirmOv.classList.remove('show');
+  confirmOk = null;
+});
+$('btn-confirm-ok').addEventListener('click', function () {
+  confirmOv.classList.remove('show');
+  if (confirmOk) { var fn = confirmOk; confirmOk = null; fn(); }
+});
+
+/* ═══════════ Toast ═══════════ */
+var toastTimer = 0;
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2400);
+}
+
+/* ═══════════ 原生桥挂钩 ═══════════ */
+/* Android 返回手势: 先收弹窗(视为已处理);结算浮窗在场时吞掉返回(须点继续/新比赛);否则交还系统退出 */
+window.__headsUpBack = function () {
+  if (confirmOv.classList.contains('show')) { confirmOv.classList.remove('show'); confirmOk = null; return true; }
+  if (settingsOpen) { closeSettings(); return true; }
+  if (roundOv.classList.contains('show')) return true;
+  return false;
+};
+/* Activity 后台/回前台: 计时暂停/恢复 */
+window.__pause = function () { pauseTick(); };
+window.__resume = function () { resumeTick(); };
+
+/* ═══════════ 启动 ═══════════ */
+(function boot() {
+  /* 冷启动兜底: 牌堆与选中词库不一致时重建(编辑/导入等操作已即时重建) */
+  if (st.deck.length !== countUnion(st.selected, st.libraries)) {
+    rebuildDeck();
+    persist();
+  }
+  renderScore();
+  renderWord();
+  startTimer();   /* 进入界面即开始本组倒计时 */
+  window.addEventListener('resize', fitWord);
+})();
+
+})();
+</script>
+</body>
+</html>

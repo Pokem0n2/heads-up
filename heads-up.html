@@ -5,15 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Heads Up</title>
 <!--
-  heads-up v0.1.0 (2026-11-29)
+  heads-up v0.1.1 (2026-11-29)
   横屏五区块抢答猜词游戏:
-    A 跳过(左上 h/2 方块) / B 答对计分(左下 h/2 方块) / C 倒计时 MM:SS(中上 3/4)
-    D 设置齿轮(右上 1/4) / E 当前词(底部整条 1/4)
+    A 跳过(左上 h/2 方块) / B 答对计分(左下 h/2 方块) / C 倒计时 MM:SS(中上,高 1/4)
+    D 设置齿轮(右上,高 1/4) / E 当前词(下方整条,高 3/4)
   组制比赛: 牌堆 = 选中词库并集洗一次牌, 跨组持久不重洗, 本轮遍历内不重复词,
   抽尽自动无缝重洗; 00:00 弹得分榜浮窗(继续 / 新比赛)。
   词库: JSON 导入导出编辑、多选、localStorage 持久化; APK 内导出走原生桥存 Download/HeadsUp。
   版本记录:
     v0.1.0  首版。
+    v0.1.1  修正布局:C/D 区块高度 3/4h→1/4h,E 区块 1/4h→3/4h(词区为主视觉);
+            E 基准字号 14vh→40vh,fitWord 改按宽高比例收敛。
 -->
 <style>
 :root {
@@ -59,27 +61,27 @@ button {
 }
 #block-c {
   left: 50vh; top: 0;
-  width: calc((100vw - 50vh) * 0.75); height: 75vh;
+  width: calc((100vw - 50vh) * 0.75); height: 25vh;
   background: var(--paper-2);
-  font-size: min(20vh, calc((100vw - 50vh) * 0.75 / 2.8));
+  font-size: min(17vh, calc((100vw - 50vh) * 0.75 / 2.8));
   font-variant-numeric: tabular-nums;
   border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
 }
 #block-c.warn { color: var(--warn); }
 #block-d {
   left: calc(50vh + (100vw - 50vh) * 0.75); top: 0;
-  width: calc((100vw - 50vh) * 0.25); height: 75vh;
+  width: calc((100vw - 50vh) * 0.25); height: 25vh;
   background: var(--paper-2);
   border-bottom: 1px solid var(--line);
 }
 #block-d svg { width: min(12vh, 55%); height: min(12vh, 55%); color: var(--ink-soft); }
 #block-e {
-  left: 50vh; top: 75vh;
-  width: calc(100vw - 50vh); height: 25vh;
+  left: 50vh; top: 25vh;
+  width: calc(100vw - 50vh); height: 75vh;
   background: var(--paper);
-  font-size: 14vh; font-weight: 600; word-break: break-all; line-height: 1.12;
+  font-size: 40vh; font-weight: 600; word-break: break-all; line-height: 1.12;
 }
-#block-e.empty { color: var(--ink-soft); font-weight: 400; font-size: 5vh; }
+#block-e.empty { color: var(--ink-soft); font-weight: 400; font-size: 7vh; }
 #block-a.press, #block-b.press { filter: brightness(0.94); }
 
 /* ── 弹层通用 ── */
@@ -514,16 +516,22 @@ function renderWord() {
   fitWord();
 }
 
-/* 长词自适应: 溢出时逐级减字号直到放得下 */
+/* 长词自适应: 溢出时按宽高比例一次性收敛(40vh 基准下 1px 逐级减太慢) */
 function fitWord() {
   if (elE.classList.contains('empty')) return;
   elE.style.fontSize = '';
-  var guard = 60;
+  var guard = 24;
   while (guard-- > 0 &&
          (elE.scrollWidth > elE.clientWidth + 1 || elE.scrollHeight > elE.clientHeight + 1)) {
     var cur = parseFloat(getComputedStyle(elE).fontSize);
     if (cur <= 6) break;
-    elE.style.fontSize = (cur - 1) + 'px';
+    var ratio = Math.min(
+      elE.clientWidth / Math.max(1, elE.scrollWidth),
+      elE.clientHeight / Math.max(1, elE.scrollHeight)
+    );
+    var next = Math.floor(cur * ratio * 0.97);
+    if (next >= cur) next = cur - 1;   /* 兜底: 保证单调递减不空转 */
+    elE.style.fontSize = next + 'px';
   }
 }
 

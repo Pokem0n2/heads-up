@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Heads Up</title>
 <!--
-  heads-up v0.3.0 (2026-11-29)
+  heads-up v0.3.1 (2026-11-30)
   横屏五区块抢答猜词游戏:
     A 跳过(左上 h/2 方块) / B 答对计分(左下 h/2 方块) / C 倒计时 MM:SS(中上,高 1/4,点击开始)
     D 设置齿轮(右上,高 1/4) / E 当前词(下方整条,高 3/4,等待开始时不显示)
@@ -29,6 +29,11 @@
             ③ 跨库去重:一个词只允许属于一个词库,编辑/导入时他库已有的词
                自动剔除并报告(用户不必记住词是否加过);
             ④ 「继续」按钮改名「挑战」;LS 键 v2→v3(内置库变更,测试期重置)。
+    v0.3.1  修复与显示规则:
+            ① 修复:00:00 时当前已展示未作答的词视为消耗,下一组从新词开始
+               (原实现下一组首词=上一组最后展示词);
+            ② E 区字号固定 = 区宽/8(8 个字恰好占满宽度),所有词同字号居中,
+               不随词长缩放;移除 fitWord 逐词自适应。
 -->
 <style>
 :root {
@@ -92,7 +97,10 @@ button {
   left: 50vh; top: 25vh;
   width: calc(100vw - 50vh); height: 75vh;
   background: var(--paper);
-  font-size: 40vh; font-weight: 600; word-break: break-all; line-height: 1.12;
+  /* 字号固定 = 区宽/8:8 个字恰好占满宽度,所有词同字号(不随词长缩放) */
+  font-size: calc((100vw - 50vh) / 8);
+  font-weight: 600; word-break: break-all; line-height: 1.12;
+  overflow: hidden;
 }
 #block-e.empty { color: var(--ink-soft); font-weight: 400; font-size: 7vh; }
 #block-a.press, #block-b.press { filter: brightness(0.94); }
@@ -513,6 +521,10 @@ function fmtSec(sec) {
 }
 
 function onRoundEnd() {
+  /* 00:00: 当前已展示未作答的词视为消耗(翻过),下一组从新词开始;
+     本轮遍历抽尽则无缝重洗 */
+  st.pos++;
+  if (st.pos >= st.deck.length) { st.deck = shuffle(st.deck); st.pos = 0; }
   st.scores.push(score);
   persist();
   renderScoreboard();
@@ -552,26 +564,6 @@ function renderWord() {
   }
   elE.classList.remove('empty');
   elE.textContent = st.deck[st.pos];
-  fitWord();
-}
-
-/* 长词自适应: 溢出时按宽高比例一次性收敛(40vh 基准下 1px 逐级减太慢) */
-function fitWord() {
-  if (elE.classList.contains('empty')) return;
-  elE.style.fontSize = '';
-  var guard = 24;
-  while (guard-- > 0 &&
-         (elE.scrollWidth > elE.clientWidth + 1 || elE.scrollHeight > elE.clientHeight + 1)) {
-    var cur = parseFloat(getComputedStyle(elE).fontSize);
-    if (cur <= 6) break;
-    var ratio = Math.min(
-      elE.clientWidth / Math.max(1, elE.scrollWidth),
-      elE.clientHeight / Math.max(1, elE.scrollHeight)
-    );
-    var next = Math.floor(cur * ratio * 0.97);
-    if (next >= cur) next = cur - 1;   /* 兜底: 保证单调递减不空转 */
-    elE.style.fontSize = next + 'px';
-  }
 }
 
 /* ═══════════ A/B 按钮 ═══════════ */
@@ -960,7 +952,6 @@ window.__resume = function () { resumeTick(); };
   renderWord();
   /* 冷启动(首次打开/退出后重开,后台切换不走这里)先弹设置界面确认时长与词库 */
   openSettings();
-  window.addEventListener('resize', fitWord);
 })();
 
 })();

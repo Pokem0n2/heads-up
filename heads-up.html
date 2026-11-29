@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Heads Up</title>
 <!--
-  heads-up v0.1.1 (2026-11-29)
+  heads-up v0.2.0 (2026-11-29)
   横屏五区块抢答猜词游戏:
-    A 跳过(左上 h/2 方块) / B 答对计分(左下 h/2 方块) / C 倒计时 MM:SS(中上,高 1/4)
-    D 设置齿轮(右上,高 1/4) / E 当前词(下方整条,高 3/4)
+    A 跳过(左上 h/2 方块) / B 答对计分(左下 h/2 方块) / C 倒计时 MM:SS(中上,高 1/4,点击开始)
+    D 设置齿轮(右上,高 1/4) / E 当前词(下方整条,高 3/4,等待开始时不显示)
   组制比赛: 牌堆 = 选中词库并集洗一次牌, 跨组持久不重洗, 本轮遍历内不重复词,
   抽尽自动无缝重洗; 00:00 弹得分榜浮窗(继续 / 新比赛)。
   词库: JSON 导入导出编辑、多选、localStorage 持久化; APK 内导出走原生桥存 Download/HeadsUp。
@@ -16,6 +16,12 @@
     v0.1.0  首版。
     v0.1.1  修正布局:C/D 区块高度 3/4h→1/4h,E 区块 1/4h→3/4h(词区为主视觉);
             E 基准字号 14vh→40vh,fitWord 改按宽高比例收敛。
+    v0.2.0  交互模型更新:
+            ① 冷启动(首次打开/退出后重开,后台切换不算)先弹设置界面,倒计时默认为空(原 60);
+            ② 词库任何变动 → 整场重置(计分清零/重洗/回等待态);时长单独变动仍为
+               本组以新时长重开(分数保留);
+            ③ 每组先不出词不计时,点击 C 倒计时区才开始计时并显示词语;
+            localStorage 键 v1→v2(交互模型变更,测试期数据重置)。
 -->
 <style>
 :root {
@@ -196,7 +202,7 @@ textarea.field-input { font-size: 2.8vh; line-height: 1.55; height: 34vh; resize
 <!-- 五区块: A 跳过 / B 答对计分 / C 倒计时 / D 设置 / E 当前词 -->
 <button id="block-a">跳过</button>
 <button id="block-b">0</button>
-<div id="block-c">01:00</div>
+<button id="block-c" aria-label="倒计时，点击开始"></button>
 <button id="block-d" aria-label="设置">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/>
@@ -295,7 +301,7 @@ textarea.field-input { font-size: 2.8vh; line-height: 1.55; height: 34vh; resize
 'use strict';
 
 /* ═══════════ 常量与内置词库 ═══════════ */
-var LS_KEY = 'headsup.v1';
+var LS_KEY = 'headsup.v2';
 var DURATION_MIN = 5;
 var DURATION_MAX = 5999;
 
@@ -324,18 +330,20 @@ var toastEl = $('toast');
 /* ═══════════ 状态 ═══════════ */
 /* st 为持久层(localStorage): duration / libraries / selected / deck / pos / scores。
    本组进行中的内存态不持久化(重启后本组重新计时、计分归零,牌堆位置保留)。 */
-var st = loadState() || freshState();
+var st = loadState();
+var freshBoot = !st;
+if (freshBoot) { st = freshState(); persist(); }   /* 全新状态即落盘,LS 始终有完整快照 */
 var score = 0;            // 本组答对数(B 显示)
 var settingsOpen = false; // 设置弹层打开(计时暂停)
-var roundEnded = false;   // 本组倒计时已归零
-var durAtOpen = 0;        // 打开设置时的时长(关闭时比对,变了则本组以新时长重开计时)
+var phase = 'waiting';    // waiting=等点C开始(不出词不计时) / running=倒计时中 / ended=已到00:00
+var libsDirty = false;    // 本次设置会话中词库是否变动(关闭时触发整场重置)
 var editorOrig = null;    // 编辑中的词库名(null = 新建)
 var confirmOk = null;     // 确认框回调
 /* 计时(时间戳制,不受 setInterval 漂移影响) */
 var remainMs = 0, endAt = 0, ticking = false;
 
 function freshState() {
-  var s = { duration: 60, libraries: {}, selected: DEFAULT_SELECTED.slice(), deck: [], pos: 0, scores: [] };
+  var s = { duration: null, libraries: {}, selected: DEFAULT_SELECTED.slice(), deck: [], pos: 0, scores: [] };
   for (var k in BUILTIN_LIBS) s.libraries[k] = BUILTIN_LIBS[k].slice();
   s.deck = shuffledUnion(s.selected, s.libraries);
   return s;
@@ -374,8 +382,8 @@ function normalize(s) {
       }
     }
   }
-  var duration = parseInt(s.duration, 10);
-  if (!(duration >= DURATION_MIN && duration <= DURATION_MAX)) duration = 60;
+  var duration = (s.duration === null || s.duration === undefined) ? null : parseInt(s.duration, 10);
+  if (duration !== null && !(duration >= DURATION_MIN && duration <= DURATION_MAX)) duration = null;
   var scores = [];
   if (Array.isArray(s.scores)) {
     for (var m = 0; m < s.scores.length; m++) {
@@ -447,7 +455,7 @@ function advance() {
 
 /* ═══════════ 计时 ═══════════ */
 function startTimer() {
-  roundEnded = false;
+  phase = 'running';
   remainMs = st.duration * 1000;
   endAt = performance.now() + remainMs;
   ticking = true;
@@ -457,7 +465,7 @@ function pauseTick() {
   if (ticking) { remainMs = Math.max(0, endAt - performance.now()); ticking = false; }
 }
 function resumeTick() {
-  if (!ticking && !roundEnded && !settingsOpen) { endAt = performance.now() + remainMs; ticking = true; }
+  if (!ticking && phase === 'running' && !settingsOpen) { endAt = performance.now() + remainMs; ticking = true; }
 }
 function currentRemainMs() {
   return ticking ? Math.max(0, endAt - performance.now()) : remainMs;
@@ -466,17 +474,27 @@ function currentRemainMs() {
 setInterval(function () {
   if (!ticking) return;
   if (endAt - performance.now() <= 0) {
-    remainMs = 0; ticking = false; roundEnded = true;
+    remainMs = 0; ticking = false; phase = 'ended';
     onRoundEnd();
   }
   renderTimer();
 }, 100);
 
 function renderTimer() {
+  if (phase === 'waiting') {
+    /* 等待开始: 显示已配置的时长(未配置则空白) */
+    elC.textContent = st.duration ? fmtSec(st.duration) : '';
+    elC.classList.remove('warn');
+    return;
+  }
   var sec = Math.ceil(currentRemainMs() / 1000);
-  var mm = Math.floor(sec / 60), ss = sec % 60;
-  elC.textContent = (mm < 10 ? '0' + mm : '' + mm) + ':' + (ss < 10 ? '0' + ss : '' + ss);
+  elC.textContent = fmtSec(sec);
   elC.classList.toggle('warn', sec <= 10);
+}
+
+function fmtSec(sec) {
+  var mm = Math.floor(sec / 60), ss = sec % 60;
+  return (mm < 10 ? '0' + mm : '' + mm) + ':' + (ss < 10 ? '0' + ss : '' + ss);
 }
 
 function onRoundEnd() {
@@ -511,6 +529,12 @@ function renderWord() {
     elE.classList.add('empty');
     return;
   }
+  /* 等待开始: 第一个词先不显示,点 C 后才出 */
+  if (phase === 'waiting') {
+    elE.classList.remove('empty');
+    elE.textContent = '';
+    return;
+  }
   elE.classList.remove('empty');
   elE.textContent = st.deck[st.pos];
   fitWord();
@@ -537,14 +561,20 @@ function fitWord() {
 
 /* ═══════════ A/B 按钮 ═══════════ */
 elA.addEventListener('click', function () {
-  if (roundEnded || !deckReady()) return;
+  if (phase !== 'running' || !deckReady()) return;
   advance();
 });
 elB.addEventListener('click', function () {
-  if (roundEnded || !deckReady()) return;
+  if (phase !== 'running' || !deckReady()) return;
   score++;
   renderScore();
   advance();
+});
+/* 点击 C 倒计时区: 开始本组计时并显示首个词(需已配时长且有词库) */
+elC.addEventListener('click', function () {
+  if (phase !== 'waiting' || !st.duration || !deckReady()) return;
+  startTimer();
+  renderWord();
 });
 function bindPress(el) {
   el.addEventListener('pointerdown', function () { el.classList.add('press'); });
@@ -559,18 +589,26 @@ $('btn-continue').addEventListener('click', function () {
   roundOv.classList.remove('show');
   score = 0;
   renderScore();
-  startTimer();   // 牌堆位置不动,下一组从当前词继续
+  phase = 'waiting';   /* 下一组回等待态: 点 C 开始(牌堆位置不动) */
+  renderTimer();
+  renderWord();
 });
 $('btn-newmatch').addEventListener('click', function () {
   roundOv.classList.remove('show');
+  resetMatch();
+});
+
+/* 整场重置: 计分清零、重洗牌堆、回等待态(新比赛 / 词库变动共用) */
+function resetMatch() {
   st.scores = [];
   score = 0;
   renderScore();
-  rebuildDeck();  // 重洗牌堆
+  rebuildDeck();
   persist();
+  phase = 'waiting';
+  renderTimer();
   renderWord();
-  startTimer();
-});
+}
 
 /* ═══════════ 设置面板 ═══════════ */
 elD.addEventListener('click', openSettings);
@@ -578,8 +616,8 @@ elD.addEventListener('click', openSettings);
 function openSettings() {
   pauseTick();
   settingsOpen = true;
-  durAtOpen = st.duration;
-  durInput.value = String(st.duration);
+  libsDirty = false;
+  durInput.value = st.duration === null ? '' : String(st.duration);
   showView('settings');
   settingsOv.classList.add('show');
 }
@@ -588,12 +626,29 @@ function closeSettings() {
   if (!settingsOpen) return;
   settingsOpen = false;
   settingsOv.classList.remove('show');
-  /* 时长变了 → 本组以新时长重开计时(分数保留);没变 → 从暂停处继续 */
-  var v = parseInt(durInput.value, 10);
-  if (v >= DURATION_MIN && v <= DURATION_MAX && v !== st.duration) {
-    st.duration = v;
+  /* 先应用时长: 空输入=清空时长(点 C 不启动);有效值=更新 */
+  var raw = durInput.value.trim();
+  var v = parseInt(raw, 10);
+  var durChanged = false;
+  if (raw === '') {
+    if (st.duration !== null) { st.duration = null; durChanged = true; }
+  } else if (v >= DURATION_MIN && v <= DURATION_MAX) {
+    if (v !== st.duration) { st.duration = v; durChanged = true; }
+  } else {
+    showToast('倒计时时长需 ' + DURATION_MIN + '-' + DURATION_MAX + ' 秒');
+  }
+  /* 词库变动 → 整场重置(计分清零/重洗/回等待态);
+     时长单独变动 → 本组以新时长回到等待态(分数保留,点 C 开始);
+     都没变 → 运行中的本组从暂停处继续 */
+  if (libsDirty) {
+    libsDirty = false;
     persist();
-    startTimer();
+    resetMatch();
+  } else if (durChanged) {
+    persist();
+    phase = 'waiting';
+    renderTimer();
+    renderWord();
   } else {
     resumeTick();
   }
@@ -666,6 +721,7 @@ function toggleSelected(name) {
   if (i >= 0) st.selected.splice(i, 1);
   else st.selected.push(name);
   rebuildDeck();
+  libsDirty = true;
   persist();
   renderManage();
   renderWord();
@@ -706,6 +762,7 @@ $('btn-save-lib').addEventListener('click', function () {
     st.libraries[name] = words;
   }
   rebuildDeck();
+  libsDirty = true;
   persist();
   renderManage();
   renderWord();
@@ -754,6 +811,7 @@ function applyImport(fileName, txt) {
   /* 同名 = 覆盖更新（导出→外部修改→再导入的常规回路） */
   st.libraries[name] = list;
   rebuildDeck();
+  libsDirty = true;
   persist();
   renderManage();
   renderWord();
@@ -789,6 +847,7 @@ function askDelete(name) {
     var si = st.selected.indexOf(name);
     if (si >= 0) st.selected.splice(si, 1);
     rebuildDeck();
+    libsDirty = true;
     persist();
     renderManage();
     renderWord();
@@ -833,8 +892,10 @@ window.__resume = function () { resumeTick(); };
     persist();
   }
   renderScore();
+  renderTimer();
   renderWord();
-  startTimer();   /* 进入界面即开始本组倒计时 */
+  /* 冷启动(首次打开/退出后重开,后台切换不走这里)先弹设置界面确认时长与词库 */
+  openSettings();
   window.addEventListener('resize', fitWord);
 })();
 
